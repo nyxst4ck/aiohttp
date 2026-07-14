@@ -12,7 +12,6 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable
 from typing import Final, Literal, TypedDict
 
 from yarl import URL
@@ -34,28 +33,20 @@ class DigestAuthChallenge(TypedDict, total=False):
     stale: str
 
 
-def _sha512_256(data: bytes) -> "hashlib._Hash":
-    return hashlib.new("sha512_256", data)
+def _hashlib_digest_name(algorithm: str) -> str:
+    if algorithm.upper().endswith("-SESS"):
+        algorithm = algorithm[:-5]
+
+    normalized = algorithm.upper()
+    if normalized == "SHA":
+        return "SHA1"
+    if normalized == "SHA-512-256":
+        return "SHA512-256"
+    return algorithm
 
 
-DigestFunctions: dict[str, Callable[[bytes], "hashlib._Hash"]] = {
-    "MD5": hashlib.md5,
-    "MD5-SESS": hashlib.md5,
-    "SHA": hashlib.sha1,
-    "SHA-SESS": hashlib.sha1,
-    "SHA256": hashlib.sha256,
-    "SHA256-SESS": hashlib.sha256,
-    "SHA-256": hashlib.sha256,
-    "SHA-256-SESS": hashlib.sha256,
-    "SHA512-256": _sha512_256,
-    "SHA512-256-SESS": _sha512_256,
-    "SHA512": hashlib.sha512,
-    "SHA512-SESS": hashlib.sha512,
-    "SHA-512-256": _sha512_256,
-    "SHA-512-256-SESS": _sha512_256,
-    "SHA-512": hashlib.sha512,
-    "SHA-512-SESS": hashlib.sha512,
-}
+def _hash_digest(algorithm: str, data: bytes = b"") -> "hashlib._Hash":
+    return hashlib.new(_hashlib_digest_name(algorithm), data)
 
 
 # Compile the regex pattern once at module level for performance
@@ -98,10 +89,6 @@ CHALLENGE_FIELDS: Final[
     "domain",
     "stale",
 )
-
-# Supported digest authentication algorithms
-# Use a tuple of sorted keys for predictable documentation and error messages
-SUPPORTED_ALGORITHMS: Final[tuple[str, ...]] = tuple(sorted(DigestFunctions.keys()))
 
 # RFC 7616: Fields that require quoting in the Digest auth header
 # These fields must be enclosed in double quotes in the Authorization header.
@@ -286,16 +273,16 @@ class DigestAuthMiddleware:
             qop = "auth-int" if "auth-int" in valid_qops else "auth"
             qop_bytes = qop.encode("utf-8")
 
-        if algorithm not in DigestFunctions:
+        try:
+            _hash_digest(algorithm)
+        except ValueError as exc:
             raise ClientError(
-                f"Digest auth error: Unsupported hash algorithm: {algorithm}. "
-                f"Supported algorithms: {', '.join(SUPPORTED_ALGORITHMS)}"
-            )
-        hash_fn: Final = DigestFunctions[algorithm]
+                f"Digest auth error: Unsupported hash algorithm: {algorithm}"
+            ) from exc
 
         def H(x: bytes) -> bytes:
             """RFC 7616 Section 3: Hash function H(data) = hex(hash(data))."""
-            return hash_fn(x).hexdigest().encode()
+            return _hash_digest(algorithm, x).hexdigest().encode()
 
         def KD(s: bytes, d: bytes) -> bytes:
             """RFC 7616 Section 3: KD(secret, data) = H(concat(secret, ":", data))."""

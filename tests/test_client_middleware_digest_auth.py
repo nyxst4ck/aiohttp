@@ -16,9 +16,9 @@ from aiohttp import ClientSession, hdrs
 from aiohttp.client_exceptions import ClientError
 from aiohttp.client_middleware_digest_auth import (
     _HEADER_PAIRS_PATTERN,
+    _hash_digest,
     DigestAuthChallenge,
     DigestAuthMiddleware,
-    DigestFunctions,
     escape_quotes,
     parse_header_pairs,
     unescape_quotes,
@@ -26,6 +26,26 @@ from aiohttp.client_middleware_digest_auth import (
 from aiohttp.client_reqrep import ClientResponse
 from aiohttp.payload import BytesIOPayload
 from aiohttp.web import Application, Request, Response
+
+
+DIGEST_ALGORITHMS = (
+    "MD5",
+    "MD5-SESS",
+    "SHA",
+    "SHA-SESS",
+    "SHA256",
+    "SHA256-SESS",
+    "SHA-256",
+    "SHA-256-SESS",
+    "SHA512-256",
+    "SHA512-256-SESS",
+    "SHA512",
+    "SHA512-SESS",
+    "SHA-512-256",
+    "SHA-512-256-SESS",
+    "SHA-512",
+    "SHA-512-SESS",
+)
 
 
 @pytest.fixture
@@ -269,6 +289,21 @@ async def test_encode_digest_with_sha512_256_algorithms(
     assert 'response="' in header
 
 
+async def test_encode_digest_with_hashlib_supported_algorithm(
+    digest_auth_mw: DigestAuthMiddleware, qop_challenge: DigestAuthChallenge
+) -> None:
+    challenge = qop_challenge.copy()
+    challenge["algorithm"] = "SHA3-256"
+    digest_auth_mw._challenge = challenge
+
+    header = await digest_auth_mw._encode(
+        "GET", URL("http://example.com/resource"), b""
+    )
+
+    assert "algorithm=SHA3-256" in header
+    assert 'response="' in header
+
+
 async def test_encode_unsupported_algorithm(
     digest_auth_mw: DigestAuthMiddleware, basic_challenge: DigestAuthChallenge
 ) -> None:
@@ -352,10 +387,8 @@ def compute_expected_digest(
     cnonce: str,
     body: str = "",
 ) -> str:
-    hash_fn = DigestFunctions[algorithm]
-
     def H(x: str) -> str:
-        return hash_fn(x.encode()).hexdigest()
+        return _hash_digest(algorithm, x.encode()).hexdigest()
 
     def KD(secret: str, data: str) -> str:
         return H(f"{secret}:{data}")
@@ -379,7 +412,7 @@ def compute_expected_digest(
 
 
 @pytest.mark.parametrize("qop", ["auth", "auth-int", "auth,auth-int", ""])
-@pytest.mark.parametrize("algorithm", sorted(DigestFunctions.keys()))
+@pytest.mark.parametrize("algorithm", sorted(DIGEST_ALGORITHMS))
 @pytest.mark.parametrize(
     ("body", "body_str"),
     [
